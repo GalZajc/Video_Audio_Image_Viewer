@@ -64,6 +64,7 @@
     "maxFrameIndexBytes": 134217728,
     "maxProxyCacheBytes": 4294967296,
     "recentFolders": 30,
+    "quitTimeoutMs": 8000,
     "maxImagePixels": 80000000,
     "maxSubtitleBytes": 8388608,
     "maxThumbnailCacheBytes": 104857600,
