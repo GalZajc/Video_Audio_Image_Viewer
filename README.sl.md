@@ -111,6 +111,12 @@ Pripravljeni paket je Windows x64. Izvorna aplikacija uporablja Electron/Node in
 
 Uporabljen je Chromiumov HTML video pogon, kakršen poganja predvajanje v YouTubu v Chromu. Datoteka se bere po potrebnih območjih in ostaja isti odprti predvajalnik pri skokih ter spremembah hitrosti. To je lokalna izvedba podobnega načina predvajanja, ne kopija zasebnega YouTubovega programa. Pri dolgih razmikih med ključnimi sličicami ali nezdružljivem kodeku je še vedno potrebno dekodiranje oziroma prvi lokalni predogled. [FFmpeg](https://ffmpeg.org/ffmpeg.html) opisuje natančno iskanje in kopiranje tokov, [VideoLAN](https://github.com/videolan/vlc/blob/master/doc/clock.md) pa usklajevanje medijske ure. V lokalnem testu H.264 640×360, 24 fps, GOP 10 s je dogodek seeked sledil skoku v približno 55–70 ms. To ni meritev končnega osveževanja zaslona. Skupni delovni pomnilnik procesov v testu je bil približno 600 MB.
 
+Videi HEVC in H.264 z redkimi ključnimi sličicami ali z zvokom, ki ga Chromium ne pozna (AC-3, E-AC-3, DTS), se predvajajo neposredno iz izvirnika, brez pretvorbe in novih datotek. Ob skoku aplikacija dekodira samo sličice, ki jih cilj res potrebuje.
+
+Ko video prvič odpreš, aplikacija med predvajanjem v ozadju izmeri njegov najdaljši skok na tem računalniku. Splošnega testa ob zagonu ni. Če skok traja dlje od `playback.preprocessAboveMs` (400 ms) ali računalnik videa ne zmore tekoče predvajati, ponudi pripravo pomožne datoteke. Kadar računalnik zaposlujejo drugi programi (`busyProcessor`, `busyGraphics`), vprašanje počaka do naslednjega odpiranja. Rezultati so v `DATA/prepared.json` in veljajo samo za isti procesor in grafiko.
+
+Pomožna datoteka se shrani v `DATA/cache/prepared` in izbriše po izbranem številu dni, tudi ob naslednjem zagonu, če je bila aplikacija takrat zaprta. Izvoz vedno uporablja izvirnik.
+
 ## Popravki drugega pregleda
 
 Escape se izvede šele ob izpustu tipke; kombinacija Esc+številka izvede samo izbrani korak. Pri zaporedju se že ničelna rotacija preskoči. R postavi premakljivo modro vrtišče pod kazalec; rotacija ohrani merilo in to točko na zaslonu. Zunaj bounding boxa ostane ozadje črno.

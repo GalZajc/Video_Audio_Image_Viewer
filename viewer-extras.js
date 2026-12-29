@@ -11,10 +11,89 @@ function matchingTextCursor(kind,angle,color){const paths={move:'M2 12h20M2 12l4
 let textBackdropFrame=0;function rotateTextCursor(angle,color){return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><g transform="rotate('+angle+' 12 12)" fill="none" stroke="'+color+'" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 16A8 8 0 1 1 20 8M20 8v-5M20 8h-5"/></g></svg>');}
 const extrasTextLayout=layoutInlineText;layoutInlineText=function(){extrasTextLayout();if(stroke?.kind!=='text'||$('inlineText').hidden)return;const scale=rect().scale,box=$('inlineText');box.style.setProperty('--text-color',stroke.color);box.style.borderColor=stroke.color;$('inlineTextContent').style.borderColor=stroke.color;for(const id of ['textMoveHandle','textWidthHandle','textRotateHandle']){const h=$(id);h.style.background=stroke.color;h.style.width=h.style.height=10/scale+'px';}moveHandle.style.left=(stroke.boxWidth/2-5/scale)+'px';moveHandle.style.top=(stroke.boxHeight/2-5/scale)+'px';const transform=new DOMMatrix(getComputedStyle(box).transform),angle=Math.atan2(transform.b,transform.a)*180/Math.PI;$('textWidthHandle').style.cursor='url("'+resizeCursor(angle,stroke.color)+'") 12 12, ew-resize';$('textRotateHandle').style.cursor='url("'+rotateTextCursor(angle,stroke.color)+'") 12 12, crosshair';moveHandle.style.cursor='url("'+matchingTextCursor('move',angle,stroke.color)+'") 12 12, move';$('inlineTextContent').style.cursor='url("'+matchingTextCursor('text',angle,stroke.color)+'") 12 12, text';if(!textBackdropFrame)textBackdropFrame=requestAnimationFrame(()=>{textBackdropFrame=0;if(pixelRaster)pixelRaster.stamp=null;renderRaster();});};
 function resizeCursor(angle,color){return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><g transform="rotate('+angle+' 12 12)" fill="none" stroke="'+color+'" stroke-width="2"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></g></svg>');}
-function imageSelection(tab){const s=tab.state,selection={in:s.in,out:s.out,crop:s.crop,cropSpace:s.cropSpace,rotation:s.rotation,flipX:s.flipX,flipY:s.flipY,sourceRaster:imageRaster(tab)};if(s.drawings.length&&s.drawingsVisible!==false){selection.annotationRaster=drawingRaster(tab);const b=annotationBounds(tab);selection.annotationOffset={x:b.x,y:b.y};}return selection;}
-const copyFlashOverlay=document.createElement('canvas');copyFlashOverlay.id='copyFlashOverlay';stage.append(copyFlashOverlay);let copyFlashTab=null;
-function paintCopyFlash(){const r=rect();copyFlashOverlay.width=stage.clientWidth;copyFlashOverlay.height=stage.clientHeight;if(!r||current()!==copyFlashTab)return;const ctx=copyFlashOverlay.getContext('2d'),tab=current(),points=[{x:0,y:0},{x:tab.meta.width,y:0},{x:tab.meta.width,y:tab.meta.height},{x:0,y:tab.meta.height}].map(p=>Visual.toScreen(r,p));ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fillStyle=config.extras.copyFlashColor;ctx.globalAlpha=config.extras.copyFlashOpacity;ctx.fill();}
-async function copyCurrentImage(){const tab=current();if(!tab||tab.meta.isAudio||!loaded||copyBusy||!tab.meta.isImage&&video.readyState<2)return;copyBusy=true;try{if(stroke?.kind==='text')finishInlineText();else if(stroke)commitStroke();await window.player.copyImage({id:tab.meta.id,selection:imageSelection(tab)});copyFlashTab=tab;paintCopyFlash();document.body.classList.add('copyFlash');clearTimeout(copyTimer);copyTimer=setTimeout(()=>document.body.classList.remove('copyFlash'),config.extras.copyFlashMs);}catch(e){showError(e);}finally{copyBusy=false;}}
+function imageSelection(tab){
+ const s=tab.state,selection={crop:s.crop,cropSpace:s.cropSpace,rotation:s.rotation,flipX:s.flipX,flipY:s.flipY};
+ if(s.drawings.length&&s.drawingsVisible!==false){
+  selection.annotationRaster=drawingRaster(tab);
+  const b=annotationBounds(tab);
+  selection.annotationOffset={x:b.x,y:b.y};
+ }
+ return selection;
+}
+async function clipboardHistoryPreview(tab,selection){
+ const {width,height}=tab.meta,maxPixels=config.extras.clipboardHistoryMaxPixels;
+ if(!tab.meta.isImage||width*height<=maxPixels||selection.crop||selection.rotation||
+    selection.flipX||selection.flipY||selection.annotationRaster)return;
+ const scale=Math.sqrt(maxPixels/(width*height)),canvas=document.createElement('canvas');
+ canvas.width=Math.max(1,Math.floor(width*scale));canvas.height=Math.max(1,Math.floor(height*scale));
+ const ctx=canvas.getContext('2d');ctx.imageSmoothingQuality='high';
+ ctx.drawImage($('image'),0,0,canvas.width,canvas.height);
+ const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+ canvas.width=canvas.height=1;
+ if(png)selection.historyPreview=await png.arrayBuffer();
+}
+async function clipboardSnapshot(tab,selection){
+ const source=tab.meta.isImage?$('image'):stepBitmap()||video;
+ const canvas=document.createElement('canvas');
+ canvas.width=tab.meta.width;canvas.height=tab.meta.height;
+ canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+ const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+ canvas.width=canvas.height=1;
+ // Very large stills can be decoded from disk without sending a giant IPC message.
+ if(tab.meta.isImage&&tab.meta.videoCodec!=='svg'&&(!png||png.size>config.extras.clipboardMaxBytes))return;
+ if(!png)throw Error(tr('Slike ni mogoče zajeti.','Unable to capture the image.'));
+ selection.sourceRaster=await png.arrayBuffer();
+}
+const copyFlashOverlay=document.createElement('canvas');
+copyFlashOverlay.id='copyFlashOverlay';stage.append(copyFlashOverlay);
+const copySpinner=document.createElement('span');
+copySpinner.id='copySpinner';copySpinner.role='status';copySpinner.hidden=true;stage.append(copySpinner);
+let copyFlash=null;
+function paintCopyFlash(){
+ const r=rect();
+ copyFlashOverlay.width=stage.clientWidth;copyFlashOverlay.height=stage.clientHeight;
+ const tab=current();
+ if(!r||tab!==copyFlash?.tab||epoch!==copyFlash.epoch||
+    tab.state.rotation!==copyFlash.selection.rotation||
+    tab.state.flipX!==copyFlash.selection.flipX||tab.state.flipY!==copyFlash.selection.flipY)return;
+ const ctx=copyFlashOverlay.getContext('2d'),crop=copyFlash.crop;
+ ctx.fillStyle=config.extras.copyFlashColor;ctx.globalAlpha=config.extras.copyFlashOpacity;
+ if(crop&&copyFlash.selection.cropSpace==='rotated'){
+  ctx.fillRect(r.cx-r.bw*r.scale/2+crop.xmin*r.scale,r.cy-r.bh*r.scale/2+crop.ymin*r.scale,
+    (crop.xmax-crop.xmin)*r.scale,(crop.ymax-crop.ymin)*r.scale);
+  return;
+ }
+ const {xmin=0,ymin=0,xmax=r.w,ymax=r.h}=crop||{};
+ const points=[[xmin,ymin],[xmax,ymin],[xmax,ymax],[xmin,ymax]].map(([x,y])=>Visual.toScreen(r,{x,y}));
+ ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fill();
+}
+async function copyCurrentImage(){
+ const tab=current();
+ if(!tab||tab.meta.isAudio||!loaded||copyBusy||!tab.meta.isImage&&video.readyState<2&&!stepBitmap())return;
+ copyBusy=true;
+ const stamp=epoch,s=tab.state,r=rect(),crop=s.crop&&C.clampCrop(s.crop,s.cropSpace==='rotated'?r.bw:r.w,s.cropSpace==='rotated'?r.bh:r.h);
+ copyFlash={tab,epoch:stamp,selection:{rotation:s.rotation,flipX:s.flipX,flipY:s.flipY,cropSpace:s.cropSpace},crop};
+ paintCopyFlash();document.body.classList.add('copyFlash');clearTimeout(copyTimer);
+ copyTimer=setTimeout(()=>{
+  document.body.classList.remove('copyFlash');copyFlash=null;
+  if(copyBusy&&epoch===stamp){
+   copySpinner.setAttribute('aria-label',tr('Kopiranje slike','Copying image'));copySpinner.hidden=false;
+  }
+ },config.extras.copyFlashMs);
+ try{
+  // Paint before encoding a still. Video capture starts immediately to preserve the frame on screen.
+  if(tab.meta.isImage)await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  if(stamp!==epoch)return;
+  if(stroke?.kind==='text')finishInlineText();else if(stroke)commitStroke();
+  const selection=imageSelection(tab);
+  await Promise.all([
+   clipboardHistoryPreview(tab,selection),
+   !tab.meta.isImage||tab.meta.videoCodec!=='png'||selection.annotationRaster?clipboardSnapshot(tab,selection):null
+  ]);
+  await window.player.copyImage({id:tab.meta.id,selection});
+ }catch(e){showError(e);}finally{copyBusy=false;copySpinner.hidden=true;}
+}
+
 let openMenuGeneration=0,clipboardMenuGeneration=0;
 function galleryCard(item){const b=document.createElement('button');b.className='screenshotChoice';b.dataset.path=item.path;b.title=item.path;const img=document.createElement('img'),label=document.createElement('span');img.alt=item.source==='clipboard'?item.removed?tr('Prej kopirano','Previously copied'):tr('Odložišče','Clipboard'):item.name;label.textContent=img.alt;b.append(img,label);b.onclick=()=>{openMenu.close();openFiles([item.path]).then(()=>{if(item.source==='clipboard'){current().state.displayName=img.alt;renderTabs();persistSoon();}}).catch(showError);};if(item.thumbnail)img.src=item.thumbnail;else screenshotObserver.observe(b);return b;}
 async function showOpenMenu(){if(ocrSession)closeOcr();const generation=++openMenuGeneration,locations=await window.player.openLocations(current()?.meta.id);if(generation!==openMenuGeneration)return;const labels={source:tr('Mapa izvirne datoteke','Source folder'),downloads:tr('Prenosi','Downloads'),video:tr('Videoposnetki','Videos'),audio:tr('Glasba','Music'),image:tr('Slike','Pictures')};$('openChoices').replaceChildren();$('openRecent').replaceChildren();const row=(parent,item,label)=>{const b=document.createElement('button');b.className='folderChoice';b.title=item.path;FolderUI.decorate(b,item.key,label,item.path);b.onclick=async()=>{openMenu.close();try{const files=await window.player.openAt(item.path);if(files.length)await openFiles(files);}catch(e){showError(e);}};parent.append(b);};for(const item of locations.choices)row($('openChoices'),item,labels[item.key]);for(const path of locations.recent)row($('openRecent'),{path},path.split(/[\\/]/).at(-1));localize();$('screenshotGrid').replaceChildren();$('screenshotFolder').textContent='';openMenu.showModal();document.activeElement?.blur();loadClipboard(generation).catch(showError);await loadScreenshots(0,generation);}
@@ -52,7 +131,7 @@ const extrasLayout=layout;layout=function(){extrasLayout();if(ocrSession)paintOc
 const extrasFloating=syncFloatingTools;syncFloatingTools=function(claim=false,commit=false){if(ocrSession){window.player.drawingToolsSync({visible:false,options:drawingOptions,language:settings.language,scale:rect()?.scale||1,shortcuts:settings.shortcuts,tabId:current()?.state.instanceId,claim,commit});return;}extrasFloating(claim,commit);};
 const extrasRun=runAction;runAction=function(action){if(action==='copyImage')return copyCurrentImage();if(action==='ocr')return startOcr();if(action==='open')return showOpenMenu().catch(showError);return extrasRun(action);};const extrasClose=closeTopPanel;closeTopPanel=function(){if(ocrSession){closeOcr();return true;}if(openMenu.open){openMenu.close();return true;}return extrasClose();};
 document.addEventListener('keydown',e=>{if(!config)return;if(ocrSession){if(e.code==='Escape'){e.preventDefault();e.stopImmediatePropagation();closeOcr();return;}if(e.ctrlKey&&!e.shiftKey&&e.code==='KeyC'){e.preventDefault();e.stopImmediatePropagation();const selection=getSelection();if(selection?.rangeCount&&$('ocrWords').contains(selection.anchorNode)&&$('ocrWords').contains(selection.focusNode))window.player.copyText(selection.toString()).catch(showError);return;}if(e.ctrlKey&&e.code==='KeyA'){e.preventDefault();e.stopImmediatePropagation();const range=document.createRange();range.selectNodeContents($('ocrWords'));getSelection().removeAllRanges();getSelection().addRange(range);return;}if(C.shortcut(e)===settings.shortcuts.ocr){e.preventDefault();if(!e.repeat)closeOcr();}e.stopImmediatePropagation();if(e.ctrlKey||e.metaKey)e.preventDefault();return;}if(openMenu.open){if(e.code==='Escape'){e.preventDefault();e.stopImmediatePropagation();openMenu.close();}else e.stopImmediatePropagation();return;}},true);
-const extrasActivate=activate;activate=function(index){if(ocrSession)closeOcr();return extrasActivate(index);};
+const extrasActivate=activate;activate=function(index){if(ocrSession)closeOcr();copySpinner.hidden=true;return extrasActivate(index);};
 const extrasLocalize=localize;localize=function(){extrasLocalize();$('textMoveHandle').title=tr('Premakni besedilo','Move text');$('textRotateHandle').title=tr('Vrti besedilo','Rotate text');$('textWidthHandle').title=tr('Spremeni širino besedila','Resize text width');for(const e of document.querySelectorAll('[data-label-sl]')){const label=e.querySelector('.parameterHeader span');if(label)label.textContent=e.dataset[settings.language==='en'?'labelEn':'labelSl'];}for(const el of document.querySelectorAll('.tab .x')){el.title=tr('Zapri zavihek','Close tab');el.ariaLabel=tr('Zapri ','Close ')+el.closest('.tab')?._tab?.meta.name;}};
 
 const extrasLabels=localize;localize=function(){extrasLabels();for(const [id,sl,en] of [['settingsButton','Nastavitve','Settings'],['minimize','Pomanjšaj','Minimize'],['maximize','Povečaj','Maximize'],['closeWindow','Zapri','Close'],['timeline','Časovnica','Timeline'],['rotationSlider','Rotacija','Rotation'],['inlineTextContent','Besedilo na sliki','Text on image'],['textBold','Krepko','Bold'],['textItalic','Ležeče','Italic'],['eraserPreview','Predogled radiranja','Eraser preview'],['backgroundColor','Barva ozadja','Background color'],['fontFamily','Pisava','Font'],['colorMode','Barvni prostor','Color space'],['colorUnits','Enote','Units']]){const e=$(id);if(e)e.title=e.ariaLabel=tr(sl,en);}};

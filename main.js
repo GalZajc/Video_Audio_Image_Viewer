@@ -7,6 +7,7 @@ const {Readable}=require('node:stream');
 const root=process.env.VAP_ROOT || (app.isPackaged?path.resolve(path.dirname(process.execPath),'../..'):__dirname);
 process.env.VAP_ROOT=root;
 const Media=require('./media');
+const Packets=require('./packet-source');
 const defaults=require(fs.existsSync(path.join(root,'config.json'))?path.join(root,'config.json'):path.join(__dirname,'config.json'));
 const data=path.join(root,'DATA');
 app.setPath('userData',path.join(data,'electron'));
@@ -50,7 +51,7 @@ async function describeOwned(event,file,existing=false){
     if(ctx.window.isDestroyed()){releaseRequests.add(meta.id);sweepReleases();return null;}
     ctx.mediaIds.add(meta.id);releaseRequests.delete(meta.id);
   }
-  return meta;
+  return meta&&prepared.attach(meta);
 }
 function createWindow(saved={tabs:[],active:0,closed:[],history:[]},bounds=null,options={}){
   const initialBounds=(saved.maximized||saved.fullscreen)&&saved.normalBounds?saved.normalBounds:bounds;
@@ -87,8 +88,18 @@ else{
     protocol.handle('media',async request=>{
       try{
         const url=new URL(request.url),parts=url.pathname.split('/').filter(Boolean),meta=Media.mediaById.get(parts[0]);
-        if(url.hostname!=='local'||!meta||!['original','proxy','image'].includes(parts[1]))return new Response(null,{status:404});
-        const file=parts[1]==='proxy'?meta.proxy:parts[1]==='image'?meta.image:meta.path;if(!file)return new Response(null,{status:404});
+        if(url.hostname!=='local'||!meta)return new Response(null,{status:404});
+        if(parts[1]==='fragments')return Packets.streamResponse(meta,request,Number(url.searchParams.get('start')??NaN));
+        if(!['original','proxy','proxy-remux','prepared','image','playback'].includes(parts[1]))return new Response(null,{status:404});
+        if(parts[1]==='playback'){
+          const start=Number(url.searchParams.get('start')??0);
+          if(request.method!=='GET'||meta.isImage||meta.videoCodec!=='hevc'||!Number.isFinite(start)||start<0||start>=meta.duration)return new Response(null,{status:400});
+          const {stream,offset}=await Media.playbackStream(meta,start,request.signal);
+          return new Response(Readable.toWeb(stream,{strategy:{highWaterMark:256*1024,size:chunk=>chunk.byteLength}}),{
+            headers:{'Content-Type':'video/mp4','Access-Control-Allow-Origin':'*','Cache-Control':'no-store','X-Playback-Offset':String(offset),'Access-Control-Expose-Headers':'X-Playback-Offset'}
+          });
+        }
+        const file=parts[1]==='prepared'?meta.prepared:parts[1]==='proxy'?meta.proxy:parts[1]==='proxy-remux'?meta.remuxProxy:parts[1]==='image'?meta.image:meta.path;if(!file)return new Response(null,{status:404});
         const {size}=await fs.promises.stat(file);
         const types={'.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.mkv':'video/x-matroska','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav','.flac':'audio/flac','.ogg':'audio/ogg','.opus':'audio/ogg','.m4a':'audio/mp4','.aac':'audio/aac','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.bmp':'image/bmp','.svg':'image/svg+xml','.avif':'image/avif','.ico':'image/x-icon'};
         let start=0,end=size-1,status=200;const range=request.headers.get('range');
@@ -101,7 +112,8 @@ else{
         if(request.method==='HEAD')return new Response(null,{status,headers});
         const stream=fs.createReadStream(file,{start,end,highWaterMark:256*1024});
         request.signal.addEventListener('abort',()=>stream.destroy(),{once:true});
-        return new Response(Readable.toWeb(stream),{status,headers});
+        // Node's default Web stream strategy counts chunks, not their bytes.
+        return new Response(Readable.toWeb(stream,{strategy:{highWaterMark:512*1024,size:chunk=>chunk.byteLength}}),{status,headers});
       }catch{return new Response(null,{status:404});}
     });
     Menu.setApplicationMenu(null);
@@ -117,14 +129,20 @@ ipcMain.handle('init',event=>{const ctx=contextFor(event);ctx.ready=true;schedul
 ipcMain.handle('pick-files',async event=>{const win=contextFor(event).window;const result=await dialog.showOpenDialog(win,{title:settings.language==='en'?'Open media':'Odpri video, zvok ali sliko',properties:['openFile','multiSelections'],filters:[{name:'Video / Audio / Images',extensions:Object.values(defaults.mediaTypes).flat()},{name:'All files',extensions:['*']}]});return result.canceled?[]:result.filePaths;});
 ipcMain.handle('authorize-files',(event,files)=>authorizeFiles(contextFor(event).window,files));
 ipcMain.handle('describe',(event,file)=>describeOwned(event,file));
-ipcMain.handle('frame',(_event,{id,time,direction})=>Media.getFrame(metaFor(id),Number(time),Number(direction)||0,event=>notify(id,event)));
+ipcMain.handle('picture-window',(_event,{id,time})=>Packets.pictureWindow(metaFor(id),time));
+ipcMain.handle('picture',(_event,{id,time})=>Packets.picture(metaFor(id),time));
+ipcMain.handle('stream-info',(_event,id)=>Packets.streamInfo(metaFor(id)));
+ipcMain.handle('frame',(_event,{id,time,direction})=>{
+  const lookup=direction===1||direction===-1?Media.stepFrame:Media.getFrame;
+  return lookup(metaFor(id),Number(time),Number(direction)||0,event=>notify(id,event));
+});
 ipcMain.handle('prepare-image',async(_event,id)=>{
   const meta=metaFor(id);if(!meta.isImage)throw new Error('Not an image.');await fs.promises.mkdir(Media.cache,{recursive:true});
   const svg=path.extname(meta.path).toLowerCase()==='.svg',target=path.join(Media.cache,meta.id+(svg?'.svg':'.png'));
   if(!fs.existsSync(target)){if(svg){let xml=await fs.promises.readFile(meta.path,'utf8');xml=xml.replace(/<svg\b[^>]*>/i,tag=>tag.replace(/\b(?:width|height)=["'][^"']*["']/gi,'').replace(/>$/,` width="${meta.width}" height="${meta.height}">`));await fs.promises.writeFile(target,xml,'utf8');}else await Media.run('ffmpeg',['-v','error','-y','-i',meta.path,'-frames:v','1','-c:v','png',target]);}
   meta.image=target;return `media://local/${meta.id}/image`;
 });
-ipcMain.handle('prepare',(_event,id)=>Media.proxy(metaFor(id),event=>notify(id,event)));
+ipcMain.handle('prepare',(_event,id,reuseVideo=false)=>Media.proxy(metaFor(id),event=>notify(id,event),{reuseVideo:reuseVideo===true}));
 ipcMain.handle('release',(event,id)=>{contextFor(event).mediaIds.delete(id);releaseRequests.add(id);sweepReleases();});
 ipcMain.handle('reveal',(_event,id)=>shell.showItemInFolder(metaFor(id).path));
 ipcMain.handle('fullscreen',event=>{const target=contextFor(event).window;return setFullscreen(!target._fullscreenState,target);});
@@ -218,4 +236,5 @@ const tabWindows=require('./tab-windows-main')({ipcMain,screen,defaults,contextF
 
 require('./media-overlays-main')({ipcMain,dialog,contextFor,metaFor,Media,defaults,getSettings:()=>settings});
 
+const prepared=require('./prepared-main').registerPrepared({ipcMain,app,Media,metaFor,contextFor,load,persist,config:defaults});
 require('./viewer-extras-main')({ipcMain,dialog,contextFor,metaFor,Media,defaults,getSettings:()=>settings,data,load});

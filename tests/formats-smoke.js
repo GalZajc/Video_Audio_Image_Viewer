@@ -14,7 +14,8 @@ app.whenReady().then(async()=>{try{
     await web.executeJavaScript(`openFiles(${JSON.stringify([files[i]])})`);await wait('loaded && video.readyState>=2');
     await web.executeJavaScript('video.pause()');
     const result=await web.executeJavaScript('({path:current().meta.path,videoCodec:current().meta.videoCodec,audioCodec:current().meta.audioCodec,proxy:!!current().proxyUrl})');
-    assert.equal(result.proxy,i<2);report.push(result);
+    // H.264 with AC-3 plays directly. Only MPEG-4 Part 2 needs a converted copy.
+    assert.equal(result.proxy,i<1);report.push(result);
     if(i===0){await web.executeJavaScript('seekTo(.3)');await wait('!video.seeking');await web.executeJavaScript('step(1)');await wait('!video.seeking && current().state.frameTime>.3');}
   }
   let revealed; shell.showItemInFolder=file=>{revealed=file;};

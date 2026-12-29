@@ -2,7 +2,7 @@
 <html lang="sl">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' media:; img-src 'self' data: media:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' media:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' media: blob:; img-src 'self' data: media:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' media:">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Video Audio Image Viewer</title>
   <link rel="stylesheet" href="style.css">
@@ -75,12 +75,17 @@
     <div id="colorSliders"></div>
   </dialog>
   <dialog id="choiceDialog" class="smallDialog"><form method="dialog"><div id="choiceTitle" class="dialogTitle"></div><p id="choiceDetail"></p><div id="choiceButtons" class="dialogActions"></div></form></dialog>
+  <dialog id="prepareVideo" class="smallDialog"><div class="dialogTitle" data-sl="Zahteven video" data-en="Demanding video"></div><p id="prepareDetail"></p><label id="prepareKeep"><span data-sl="Pomožno datoteko izbriši po" data-en="Delete the helper file after"></span><input id="prepareDays" type="number" min="1" max="3650" step="1" value="7" required><span data-sl="dneh" data-en="days"></span></label><div class="dialogActions"><button id="prepareSkip"></button><button id="prepareCreate" data-sl="Pripravi" data-en="Prepare"></button></div><progress id="prepareProgress" max="1" value="0" hidden></progress></dialog>
   <dialog id="clearEdits" class="smallDialog"><form method="dialog"><div class="dialogTitle" data-sl="Kaj želiš počistiti?" data-en="What would you like to clear?"></div><label class="clearOption"><input id="clearTemporal" type="checkbox"><span data-sl="Časovni obrez (I/O)" data-en="Time selection (I/O)"></span></label><label class="clearOption"><input id="clearSpatial" type="checkbox"><span data-sl="Krajevni obrez" data-en="Spatial crop"></span></label><label class="clearOption"><input id="clearDrawings" type="checkbox"><span data-sl="Risbe" data-en="Drawings"></span></label><div class="dialogActions"><button id="cancelClearEdits" type="button" data-sl="Prekliči" data-en="Cancel"></button><button id="applyClearEdits" type="submit" disabled data-sl="Počisti" data-en="Clear"></button></div></form></dialog>
   <script src="caption-parser.js"></script>
   <script src="core.js"></script>
   <script src="arrow-filter.js"></script><script src="curve-filter.js"></script><script src="arrow-base-direction.js"></script><script src="arrow-ink.js"></script><script src="visual.js"></script>
   <script src="raster-renderer.js"></script>
   <script src="renderer.js"></script>
+  <script src="streaming-playback.js"></script>
+  <script src="stream-frames.js"></script>
+  <script src="direct-playback.js"></script>
+  <script src="prepared-video.js"></script>
   <script src="folder-ui.js"></script>
   <script src="viewer-ui.js"></script>
   <script src="editor-panels.js"></script>

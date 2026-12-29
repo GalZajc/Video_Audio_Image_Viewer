@@ -69,7 +69,7 @@ async function canLeaveDrawing(){if(stroke)commitStroke();return true;}
 async function replaceCurrent(file){
   const old=current();if(!old)return false;const meta=await window.player.describeExisting(file);if(!meta)return false;if(current()!==old){if(!tabs.some(tab=>tab.meta.id===meta.id))window.player.release(meta.id).catch(()=>{});return false;}const index=active;capture();video.pause();
   const cache=old.folderStates||new Map();cache.set(old.meta.path,JSON.parse(JSON.stringify(old.state)));
-  const saved=cache.get(meta.path),state={...fresh(),...saved,mediaFilter:old.state.mediaFilter||[old.meta.kind]};state.playing=!meta.isImage;cancelStroke();
+  const saved=cache.get(meta.path),state={...fresh(),...saved,mediaFilter:old.state.mediaFilter||[old.meta.kind]};state.time=0;state.frameTime=0;state.timelineZoom=false;state.playing=!meta.isImage;cancelStroke();
   tabs[index]={meta,state,folderStates:cache,proxyUrl:null,preparing:false};active=-1;loaded=false;activate(index);
   if(!tabs.some(t=>t.meta.id===old.meta.id))await window.player.release(old.meta.id);
   history.push({path:meta.path,opened:new Date().toISOString()});history=history.slice(-config.storage.historyEntries);persistSoon();return true;

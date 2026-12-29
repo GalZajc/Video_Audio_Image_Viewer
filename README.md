@@ -76,6 +76,12 @@ A second decoder prepares thumbnails in the background. Cached previews appear i
 
 C looks first for a matching SRT/VTT/ASS/SSA companion file, then an embedded text subtitle track, and finally offers a file picker. UTF-8 paths and subtitles are supported.
 
+HEVC and H.264 videos with sparse keyframes, or with sound Chromium cannot decode (AC-3, E-AC-3, DTS), play straight from the original without conversion or new files. A jump decodes only the pictures its target depends on.
+
+When a video is opened for the first time, the app measures its longest jump on this computer in the background during playback. There is no general test at startup. If a jump takes more than `playback.preprocessAboveMs` (400 ms), or the computer cannot play the video smoothly, the app offers to prepare a helper file. While other programs load the computer (`busyProcessor`, `busyGraphics`), the question waits for a later opening. Results are stored in `DATA/prepared.json` and count only for the same processor and graphics.
+
+The helper file is kept in `DATA/cache/prepared` and deleted after the chosen number of days, or at the next start if the app was closed then. Exports always use the original.
+
 ## Export
 
 Ctrl+S offers the source folder, Downloads and Videos/Music/Pictures, followed by recent destinations. The current media type's folder is listed first among those three. The right column controls this export; global preferences supply its initial values.

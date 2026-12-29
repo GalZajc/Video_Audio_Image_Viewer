@@ -3,10 +3,27 @@ Object.assign(actions,{escapeExpand:'Shift+Esc: povečaj okno do razmerja posnet
 englishActions.escapeExpand='Shift+Esc: expand window to the media aspect ratio';
 let activeColor=null,colorChanged=null;
 let pixelRaster=null;
+function prepareRaster(){
+  if(pixelRaster)return;
+  const canvas=$('raster');
+  try{pixelRaster=new PixelRaster(canvas);}
+  catch{const replacement=canvas.cloneNode();canvas.replaceWith(replacement);pixelRaster=new CpuPixelRaster(replacement);}
+}
 function renderRaster(){
-  const tab=current(),r=rect();let canvas=$('raster');if(!tab||!r||!loaded){canvas.style.display='none';return;}
-  const source=tab.meta.isImage?$('image'):video;if(tab.meta.isImage?!source.complete||!source.naturalWidth:source.readyState<2)return;
-  if(!pixelRaster){try{pixelRaster=new PixelRaster(canvas);}catch{const replacement=canvas.cloneNode();canvas.replaceWith(replacement);canvas=replacement;pixelRaster=new CpuPixelRaster(canvas);}}
+  const tab=current(),r=rect();let canvas=$('raster');
+  const state=tab?.state;
+  const direct=!!(loaded&&r&&!seekStill&&!tab.meta.isImage&&!video.paused&&!state.rotation&&!state.flipX&&!state.flipY&&
+    !state.drawActive&&(!state.drawings.length||state.drawingsVisible===false)&&state.view.zoom===1);
+  video.classList.toggle('directVideo',direct);
+  if(direct){
+    video.style.left=r.x+'px';video.style.top=r.y+'px';
+    video.style.setProperty('--video-width',r.width+'px');video.style.setProperty('--video-height',r.height+'px');
+    canvas.style.display='none';return;
+  }
+  if(!tab||!r||!loaded){canvas.style.display='none';return;}
+  const source=tab.meta.isImage?$('image'):seekStill?.image||stepBitmap()||video;
+  if(tab.meta.isImage?!source.complete||!source.naturalWidth:source===video&&video.readyState<2)return;
+  prepareRaster();canvas=$('raster');
   if(pixelRaster.gl&&(r.bw>pixelRaster.gl.getParameter(pixelRaster.gl.MAX_TEXTURE_SIZE)||r.bh>pixelRaster.gl.getParameter(pixelRaster.gl.MAX_TEXTURE_SIZE))){const replacement=canvas.cloneNode();canvas.replaceWith(replacement);pixelRaster.gl.getExtension('WEBGL_lose_context')?.loseContext();canvas=replacement;pixelRaster=new CpuPixelRaster(canvas);}
   pixelRaster.draw(source,$('drawingLayer'),r,tab.state,settings.backgroundColor||'#000000ff',tab.state.drawingsVisible!==false);canvas.style.display='block';
 }

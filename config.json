@@ -8,6 +8,11 @@
   },
   "playback": {
     "seekSeconds": 5,
+    "directSeekFrames": 90,
+    "preprocessAboveMs": 400,
+    "smoothReserve": 1.15,
+    "busyProcessor": 50,
+    "busyGraphics": 15,
     "speedStep": 0.1,
     "minSpeed": 0.1,
     "maxSpeed": 8,
@@ -83,7 +88,14 @@
     "crf": 18,
     "preset": "veryfast",
     "keyframeSeconds": 1,
-    "threads": 4
+    "threads": 4,
+    "jumpMs": 50,
+    "assumedSpeed": 240,
+    "hardwareEncoders": [
+      ["hevc_nvenc", ["-preset", "p4", "-rc", "constqp", "-qp", "21"]],
+      ["hevc_qsv", ["-preset", "veryfast", "-global_quality", "21"]],
+      ["hevc_amf", ["-rc", "cqp", "-qp_i", "21", "-qp_p", "21"]]
+    ]
   },
   "tools": {
     "ffmpeg": "",
@@ -285,6 +297,7 @@
   },
   "extras": {
     "clipboardMaxBytes": 67108864,
+    "clipboardHistoryMaxPixels": 950000,
     "copyFlashMs": 600,
     "screenshotPageSize": 48,
     "screenshotThumbWidth": 160,

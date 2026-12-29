@@ -78,6 +78,9 @@ async function describeMetadata(file,stat){
     url:`media://local/${id}/original`};
   if(isImage&&result.width*result.height>config.storage.maxImagePixels)throw new Error('Slika presega omejitev 80 milijonov pikslov.');
   if(!Number.isFinite(result.duration)||result.duration<=0)throw new Error('Dolžine posnetka ni mogoče določiti.');
+  if(result.kind==='video'&&['hevc','h264'].includes(result.videoCodec)&&(!result.audioCodec||config.playback.nativeAudioCodecs.includes(result.audioCodec))){
+    result.sparseKeyframes=await require('./packet-source').keyframeGap(result)>0;
+  }
   cacheMetadata(file,stat,result);
   return result;
 }
@@ -120,6 +123,31 @@ async function indexFrames(meta,notify=()=>{}){
   })();
   indexTasks.set(meta.id,task);task.catch(()=>indexTasks.delete(meta.id));return task;
 }
+// Stepping only needs adjacent timestamps. Absolute frame numbers for I/O
+// and exports still come from the full frame index.
+const nearbyFrames=new WeakMap();
+async function stepFrame(meta,time,direction,notify){
+  if(!config.playback.packetIndexCodecs.includes(meta.videoCodec)||indexTasks.has(meta.id)){
+    return getFrame(meta,time,direction,notify);
+  }
+  const start=Math.max(0,time-2),end=Math.min(meta.duration,time+4);
+  let times=nearbyFrames.get(meta);
+  if(!times||time<times[0]+.1||time>times.at(-1)-.1){
+    const interval=`${start+meta.origin}%${end+meta.origin}`;
+    const packets=await run('ffprobe',['-v','error','-select_streams','V:0','-read_intervals',interval,
+      '-show_entries','packet=pts_time','-of','csv=p=0',meta.path]).catch(()=>'');
+    const stamps=packets.split(/\r?\n/).map(line=>Number.parseFloat(line)-meta.origin);
+    times=[...new Set(stamps.filter(t=>Number.isFinite(t)&&t>=0))].sort((a,b)=>a-b);
+    if(times.length)nearbyFrames.set(meta,times);
+  }
+  if(times.length&&time>=times[0]-.00001&&time<=times.at(-1)+.00001){
+    const index=frameAt(times,time,meta.duration).index+direction;
+    if(index>=0&&index+1<times.length)return {time:times[index],end:times[index+1]};
+    if(index<0&&start===0)return {time:times[0],end:times[1]??meta.duration};
+    if(index>=times.length-1&&end===meta.duration)return {time:times.at(-1),end:meta.duration};
+  }
+  return getFrame(meta,time,direction,notify);
+}
 async function getFrame(meta,time,direction=0,notify){
   const values=await indexFrames(meta,notify);
   // Retain only one completed index in RAM; other tabs keep their compact disk index.
@@ -127,25 +155,171 @@ async function getFrame(meta,time,direction=0,notify){
   return {...frameAt(values,time,meta.frameEnd||meta.duration,direction),duration:meta.duration};
 }
 async function pruneCache(keep){
-  const files=(await fs.promises.readdir(cache)).filter(f=>f.endsWith('.mp4'));
-  const entries=await Promise.all(files.map(async f=>{const p=path.join(cache,f);const s=await fs.promises.stat(p);return {path:p,size:s.size,time:s.mtimeMs};}));
+  const files=(await fs.promises.readdir(cache)).filter(f=>f.endsWith('.mp4')&&!f.endsWith('.partial.mp4'));
+  const entries=[];
+  for(const name of files){
+    const file=path.join(cache,name);
+    const stat=await fs.promises.stat(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    if(stat)entries.push({path:file,size:stat.size,time:stat.mtimeMs});
+  }
   let total=entries.reduce((n,e)=>n+e.size,0);
-  for(const entry of entries.sort((a,b)=>a.time-b.time)){if(total<=config.storage.maxProxyCacheBytes)break;if(entry.path===keep||[...mediaById.values()].some(m=>m.proxy===entry.path))continue;await fs.promises.unlink(entry.path);total-=entry.size;}
+  for(const entry of entries.sort((a,b)=>a.time-b.time)){
+    if(total<=config.storage.maxProxyCacheBytes)break;
+    if(entry.path===keep||[...mediaById.values()].some(m=>m.proxy===entry.path||m.remuxProxy===entry.path))continue;
+    await fs.promises.rm(entry.path,{force:true});total-=entry.size;
+  }
 }
 let proxyQueue=Promise.resolve();
-async function proxy(meta,notify){
-  if(meta.proxy)return `media://local/${meta.id}/proxy`;
-  const task=proxyQueue.then(async()=>{
-    await fs.promises.mkdir(cache,{recursive:true});const target=path.join(cache,`${meta.id}.mp4`);
-    if(!fs.existsSync(target)){
-      notify({label:'Priprava združljivega posnetka',fraction:0});
-      const args=['-hide_banner','-v','error','-y','-i',meta.path];
-      if(!meta.isAudio)args.push('-map','0:V:0','-c:v','libx264','-preset',config.proxy.preset,'-crf',String(config.proxy.crf),'-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-pix_fmt','yuv420p','-force_key_frames',`expr:gte(t,n_forced*${config.proxy.keyframeSeconds})`,'-fps_mode','passthrough','-threads',String(config.proxy.threads));
-      args.push('-map','0:a?','-c:a','aac','-b:a','256k','-movflags','+faststart','-progress','pipe:1','-nostats',target+'.partial.mp4');
-      try{await run('ffmpeg',args,{duration:meta.duration,progress:fraction=>notify({label:'Priprava združljivega posnetka',fraction})});await fs.promises.rename(target+'.partial.mp4',target);}catch(e){await fs.promises.rm(target+'.partial.mp4',{force:true});throw e;}
+const proxyTasks=new Map();
+async function proxy(meta,notify,{reuseVideo=false}={}){
+  const copyVideo=reuseVideo&&meta.videoCodec==='hevc'&&!meta.isImage;
+  const property=copyVideo?'remuxProxy':'proxy',route=copyVideo?'proxy-remux':'proxy';
+  const url=`media://local/${meta.id}/${route}`;
+  if(meta[property])return url;
+  if(proxyTasks.has(url))return proxyTasks.get(url);
+  const prepare=async()=>{
+    await fs.promises.mkdir(cache,{recursive:true});
+    const target=path.join(cache,`${meta.id}${copyVideo?'.hevc':''}.mp4`);
+    const partial=target+'.partial.mp4';
+    const label='Priprava združljivega posnetka';
+    try{
+      if(!fs.existsSync(target)){
+        notify({label,fraction:0});
+        const args=['-hide_banner','-v','error','-y','-i',meta.path];
+        if(copyVideo)args.push('-map','0:V:0','-c:v','copy','-tag:v','hvc1');
+        else if(!meta.isAudio)args.push('-map','0:V:0','-c:v','libx264','-preset',config.proxy.preset,'-crf',String(config.proxy.crf),'-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-pix_fmt','yuv420p','-force_key_frames',`expr:gte(t,n_forced*${config.proxy.keyframeSeconds})`,'-fps_mode','passthrough','-threads',String(config.proxy.threads));
+        args.push('-map','0:a?','-c:a','aac','-b:a','256k',...(copyVideo?['-aac_coder','fast']:[]),'-movflags','+faststart','-progress','pipe:1','-nostats',partial);
+        try{
+          await run('ffmpeg',args,{duration:meta.duration,progress:fraction=>notify({label,fraction})});
+          await fs.promises.rename(partial,target);
+        }catch(error){await fs.promises.rm(partial,{force:true});throw error;}
+      }
+      meta[property]=target;await pruneCache(target);return url;
+    }finally{notify({label:'',fraction:1});}
+  };
+  const task=(copyVideo?prepare():proxyQueue.then(prepare)).finally(()=>proxyTasks.delete(url));
+  if(!copyVideo)proxyQueue=task.catch(()=>{});
+  proxyTasks.set(url,task);return task;
+}
+// FFmpeg writes the original start of each track as an empty MP4 edit.
+// Chromium needs one edit per track and a common MSE timestampOffset.
+// Replace the empty edit with padding, keeping all fragment positions intact.
+function normalizePlaybackHeader(bytes){
+  function boxes(begin,end,type){
+    const matches=[];
+    for(let i=begin;i+8<=end;){
+      const size=bytes.readUInt32BE(i);
+      if(size<8||i+size>end)break;
+      if(bytes.toString('ascii',i+4,i+8)===type)matches.push({begin:i+8,end:i+size});
+      i+=size;
     }
-    meta.proxy=target;await pruneCache(target);notify({label:'',fraction:1});return `media://local/${meta.id}/proxy`;
-  });proxyQueue=task.catch(()=>{});return task;
+    return matches;
+  }
+  const [movie]=boxes(0,bytes.length,'moov');
+  if(!movie)return null;
+  const child=(parent,type)=>boxes(parent.begin,parent.end,type)[0];
+  const timescale=box=>{
+    if(!box||box.begin+16>box.end||bytes[box.begin]!==0)return 0;
+    return bytes.readUInt32BE(box.begin+12);
+  };
+  const scale=timescale(child(movie,'mvhd'));
+  const tracks=boxes(movie.begin,movie.end,'trak');
+  if(!scale||tracks.length!==2)return false;
+  // Seeking within the first group of pictures can return the original
+  // zero-based tracks. Their edit lists already have the required layout.
+  const lists=tracks.map(track=>{
+    const edit=child(track,'edts');
+    return edit&&child(edit,'elst');
+  });
+  if(lists.every(list=>list&&list.end-list.begin===20&&bytes[list.begin]===0&&
+     bytes.readUInt32BE(list.begin+4)===1&&bytes.readInt32BE(list.begin+12)>=0))return 0;
+  const edits=[];
+  for(const [index,track] of tracks.entries()){
+    const media=child(track,'mdia');
+    const rate=media&&timescale(child(media,'mdhd'));
+    const list=lists[index];
+    if(!rate||!list||list.end-list.begin!==32)return false;
+    const pos=list.begin;
+    if(bytes[pos]!==0||bytes.readUInt32BE(pos+4)!==2||bytes.readInt32BE(pos+12)!==-1)return false;
+    edits.push({pos,rate,start:bytes.readUInt32BE(pos+8),trim:bytes.readInt32BE(pos+24)});
+  }
+  const origin=edits[0].start; // Video is mapped first.
+  for(const edit of edits){
+    edit.trim+=Math.round((origin-edit.start)*edit.rate/scale);
+    if(edit.trim<0||edit.trim>0x7fffffff)return false;
+  }
+  for(const {pos,trim} of edits){
+    bytes.writeUInt32BE(28,pos-8);
+    bytes.writeUInt32BE(1,pos+4);
+    bytes.copy(bytes,pos+8,pos+20,pos+32);
+    bytes.writeInt32BE(trim,pos+12);
+    bytes.writeUInt32BE(12,pos+20);
+    bytes.write('free',pos+24,'ascii');
+  }
+  return origin/scale;
+}
+
+async function playbackStream(meta,start,signal,probe=false){
+  let offset=0;
+  const inlineOffset=!probe&&start>0&&/\.mkv$/i.test(meta.path);
+  if(start>0&&!inlineOffset){
+    const packet=await run('ffprobe',['-v','error','-select_streams','V:0','-read_intervals',`${start}%+#1`,'-show_entries','packet=pts_time','-of','csv=p=0',meta.path],{signal});
+    const first=Number.parseFloat(packet);
+    if(!Number.isFinite(first))throw new Error('Could not locate a video keyframe');
+    offset=Math.max(0,first-meta.origin);
+  }
+  signal.throwIfAborted();
+  const child=spawn(tool('ffmpeg'),[
+    '-hide_banner','-nostdin','-v','error',
+    '-ss',String(start),'-noaccurate_seek','-copyts','-start_at_zero','-i',meta.path,
+    '-map','0:V:0','-map','0:a:0?','-c:v','copy','-tag:v','hvc1',
+    '-c:a','aac','-aac_coder','fast','-b:a','192k',
+    '-movflags','+delay_moov+default_base_moof+frag_keyframe',
+    ...(inlineOffset?['-movie_timescale',String(meta.audioRate)]:['-output_ts_offset',String(-offset)]),
+    '-frag_duration','250000','-f','mp4','pipe:1'
+  ],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+  processes.add(child);
+  let stderr='';
+  child.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-4000);});
+  const stop=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();};
+  const done=new Promise(resolve=>{
+    child.once('error',error=>resolve(error));
+    child.once('close',code=>{
+      processes.delete(child);
+      signal.removeEventListener('abort',stop);
+      resolve(code===0?null:new Error(stderr||'FFmpeg could not open the playback stream.'));
+    });
+  });
+  signal.addEventListener('abort',stop,{once:true});
+  if(signal.aborted)stop();
+  const chunks=child.stdout[Symbol.asyncIterator]();
+  let header;
+  if(inlineOffset){
+    try{
+      let origin=null;
+      while(origin===null){
+        const {value,done}=await chunks.next();
+        if(done||value.length+(header?.length||0)>1024*1024)break;
+        header=header?Buffer.concat([header,value]):value;
+        origin=normalizePlaybackHeader(header);
+      }
+      signal.throwIfAborted();
+      if(!Number.isFinite(origin)){
+        stop();
+        return playbackStream(meta,start,signal,true);
+      }
+      offset=origin;
+    }catch(error){stop();throw error;}
+  }
+  const stream=require('node:stream').Readable.from((async function*(){
+    try{
+      if(header)yield header;
+      for await(const chunk of chunks)yield chunk;
+      const error=await done;
+      if(error&&!signal.aborted)throw error;
+    }finally{stop();}
+  })(),{objectMode:false,highWaterMark:256*1024});
+  return {stream,offset};
 }
 function exportPlan(meta,request,settings){return require('./export-plan')(meta,request,settings,config);}
 async function exportMedia(meta,request,settings,destination,notify,{signal}={}){
@@ -153,27 +327,38 @@ async function exportMedia(meta,request,settings,destination,notify,{signal}={})
   if(path.resolve(destination).toLowerCase()===meta.path.toLowerCase())throw new Error('Izvorne datoteke ni mogoče prepisati. Izberi drugo ime.');
   const preliminary=exportPlan(meta,request,settings);
   const temp=path.join(path.dirname(destination),`.${path.basename(destination)}.${crypto.randomUUID()}.partial.${preliminary.format}`);
-  const output=path.join(root,'OUTPUT',`export_${new Date().toISOString().replace(/[:.]/g,'-')}_${crypto.randomBytes(3).toString('hex')}`);
-  await fs.promises.mkdir(output,{recursive:true});
+  let workDir;
   request={...request};
-  for(const [key,outKey] of [['annotationRaster','annotationPath'],['sourceRaster','sourceRasterPath']]){
-    if(request[key]){const bytes=Buffer.from(request[key],'base64');if(bytes.length>256*1024*1024||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw new Error('Neveljavna slika za izvoz.');const file=path.join(output,key+'.png');await fs.promises.writeFile(file,bytes);request[outKey]=file;delete request[key];}
-  }
-  const plan=exportPlan(meta,request,settings);
-  const record={created:new Date().toISOString(),source:meta,destination,selection:request,plan,settings,config,args:[...plan.args,temp]};
-  await fs.promises.writeFile(path.join(output,'parameters.json'),JSON.stringify(record,null,2),'utf8');
-  notify({label:'Shranjevanje izreza',fraction:0});
   try{
+    for(const [key,outKey] of [['annotationRaster','annotationPath'],['sourceRaster','sourceRasterPath']]){
+      if(!request[key])continue;
+      const bytes=Buffer.from(request[key],'base64');
+      if(bytes.length>256*1024*1024||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw new Error('Neveljavna slika za izvoz.');
+      if(!workDir){
+        await fs.promises.mkdir(cache,{recursive:true});
+        workDir=await fs.promises.mkdtemp(path.join(cache,'export-'));
+      }
+      const file=path.join(workDir,key+'.png');
+      await fs.promises.writeFile(file,bytes);
+      request[outKey]=file;
+      delete request[key];
+    }
+    const plan=exportPlan(meta,request,settings);
+    notify({label:'Shranjevanje izreza',fraction:0});
     signal?.throwIfAborted();
     if(plan.binaryCopy){const source=fs.createReadStream(meta.path,{highWaterMark:1024*1024});let bytes=0,last=0;source.on('data',chunk=>{bytes+=chunk.length;if(Date.now()-last>150){notify({label:'Shranjevanje izreza',fraction:bytes/meta.size});last=Date.now();}});await pipeline(source,fs.createWriteStream(temp),{signal});}
     else await run('ffmpeg',[...plan.args,temp],{signal,duration:plan.end-plan.start,progress:fraction=>notify({label:'Shranjevanje izreza',fraction})});
     signal?.throwIfAborted();
     notify({label:'Zaključevanje izvoza',fraction:1,cancellable:false});
     await fs.promises.rename(temp,destination);
-    await fs.promises.writeFile(path.join(output,'result.json'),JSON.stringify({success:true,destination,bytes:(await fs.promises.stat(destination)).size},null,2),'utf8');
     notify({label:'',fraction:1});return {destination,videoCopy:plan.videoCopy,audioCopy:plan.audioCopy};
-  }catch(e){await fs.promises.rm(temp,{force:true});await fs.promises.writeFile(path.join(output,'result.json'),JSON.stringify({success:false,canceled:!!signal?.aborted,error:e.message},null,2),'utf8');throw e;}
+  }finally{
+    await Promise.all([
+      fs.promises.rm(temp,{force:true}),
+      ...(workDir?[fs.promises.rm(workDir,{recursive:true,force:true})]:[])
+    ]);
+  }
 }
-function release(id){mediaById.delete(id);indexTasks.delete(id);}
-function shutdown(){for(const p of processes)p.kill();}
-module.exports={root,cache,tool,run,describe,indexFrames,getFrame,proxy,exportPlan,exportMedia,mediaById,release,shutdown};
+function release(id){mediaById.delete(id);indexTasks.delete(id);require('./packet-source').release(id);}
+function shutdown(){require('./packet-source').shutdown();for(const p of processes)p.kill();}
+module.exports={root,config,cache,tool,run,describe,indexFrames,getFrame,stepFrame,proxy,playbackStream,exportPlan,exportMedia,mediaById,release,shutdown};
