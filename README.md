@@ -1,5 +1,7 @@
 # Video Audio Image Viewer
 
+![Video Audio Image Viewer dark-mode interface](Images/app_screenshot.png)
+
 A portable, keyboard-driven Electron viewer for video, audio and images, with compact browser-style tabs, precise frame selection, cropping, rotation, pixel-level inspection and annotations.
 
 [Download the Windows x64 release](https://github.com/GalZajc/Video_Audio_Image_Viewer/releases) · [Slovenian documentation](README.sl.md)
