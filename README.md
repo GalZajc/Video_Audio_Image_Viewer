@@ -1,6 +1,15 @@
 # Video Audio Image Viewer
 
-![Video Audio Image Viewer dark-mode interface](Images/app_screenshot.png)
+![Video Audio Image Viewer showing Lake Bled, Slovenia](Images/01_lake_bled.png)
+
+<details>
+<summary><b>More screenshots (Settings & keyboard shortcuts)</b></summary>
+
+<p align="center">
+  <img src="Images/02_settings.png" alt="Settings and keyboard shortcuts" width="70%" />
+</p>
+
+</details>
 
 A portable, keyboard-driven Electron viewer for video, audio and images, with compact browser-style tabs, precise frame selection, cropping, rotation, pixel-level inspection and annotations.
 
